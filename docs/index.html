@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>phonescan</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; padding: 16px 16px 160px; }
+  h1 { font-size: 1.1rem; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+  #conn { font-size: .8rem; font-weight: 500; border-radius: 999px; padding: 1px 10px; background: #8883; }
+  #conn.ok { background: #16a34a; color: #fff; }
+  #conn.bad { background: #dc2626; color: #fff; }
+  #status { opacity: .7; margin: 0 0 12px; }
+  #grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .page { position: relative; aspect-ratio: 3/4; border-radius: 8px; overflow: hidden; background: #8882; }
+  .page img { width: 100%; height: 100%; object-fit: cover; }
+  .page .badge, .page .state { position: absolute; background: #000a; color: #fff; border-radius: 999px;
+                               padding: 0 8px; font-size: .8rem; }
+  .page .badge { left: 6px; top: 6px; }
+  .page .state { right: 6px; bottom: 6px; }
+  .page.failed { outline: 3px solid #dc2626; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+         display: grid; grid-template-columns: 1fr auto; gap: 8px; background: Canvas; border-top: 1px solid #8884; }
+  .btn { display: flex; align-items: center; justify-content: center; min-height: 64px; border-radius: 14px;
+         font-size: 1.1rem; font-weight: 600; border: 0; cursor: pointer; }
+  .primary { background: var(--accent); color: #fff; }
+  .secondary { background: #8883; color: inherit; padding: 0 16px; }
+  .done { grid-column: 1 / -1; background: #16a34a; color: #fff; min-height: 48px; }
+  .btn:disabled { opacity: .4; }
+  input[type=file] { display: none; }
+  .center { text-align: center; margin-top: 30vh; padding: 0 16px; }
+  #finished, #invalid { display: none; }
+</style>
+</head><body>
+<main id="main">
+  <h1>phonescan <span id="conn">connecting…</span></h1>
+  <p id="status">Tap <b>Add page</b> to photograph a page.</p>
+  <div id="grid"></div>
+</main>
+<div id="finished" class="center"><h1>Sent to desktop ✓</h1><p>Continue on your computer.</p></div>
+<div id="invalid" class="center"><h1>No session</h1><p>Start <code>phonescan</code> on your computer and scan its QR code.</p></div>
+<div class="bar" id="bar">
+  <label class="btn primary">📷 Add page<input id="cam" type="file" accept="image/*" capture="environment"></label>
+  <label class="btn secondary" aria-label="Add from gallery">🖼<input id="pick" type="file" accept="image/*" multiple></label>
+  <button class="btn done" id="done" disabled>Done – send to desktop</button>
+</div>
+<script type="module">
+// Protocol overview
+//  * The QR code links here with #s=<session>&k=<key> (the fragment never leaves the phone).
+//  * Signalling: the phone posts an encrypted WebRTC offer to the ntfy topic "<s>-d";
+//    the desktop posts the encrypted answer to "<s>-p". The relay only sees ciphertext.
+//  * Pages travel over a WebRTC data channel (DTLS, end-to-end encrypted):
+//    {"type":"page",...} JSON, binary chunks, {"type":"end"}; the desktop replies "ack"/"nack".
+
+let iceServers = [{ urls: "stun:stun.l.google.com:19302" }];  // replaced by the desktop's "config" message
+let gotConfig;
+const configReady = new Promise((res) => { gotConfig = res; });
+const CHUNK = 16 * 1024;
+const HIGH_WATER = 4 * 1024 * 1024;
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.hash.slice(1));
+const session = params.get("s"), keyB64 = params.get("k");
+const relay = (params.get("r") || "https://ntfy.sh").replace(/\/$/, "");
+history.replaceState(null, "", location.pathname);  // keep the key out of history/screenshots
+
+const b64u = {
+  enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)),
+                              (c) => c.charCodeAt(0)),
+};
+const enc = new TextEncoder(), dec = new TextDecoder();
+const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+
+let key;
+async function seal(obj, aad) {
+  const packed = await pipe(enc.encode(JSON.stringify(obj)), new CompressionStream("deflate-raw"));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(aad) }, key, packed));
+  const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+  return b64u.enc(out);
+}
+async function unseal(text, aad) {
+  const raw = b64u.dec(text.trim());
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12), additionalData: enc.encode(aad) }, key, raw.slice(12));
+  return JSON.parse(dec.decode(await pipe(new Uint8Array(pt), new DecompressionStream("deflate-raw"))));
+}
+
+// ---------- UI state ----------
+const pages = [];            // {i, file, el, state: queued|sending|done|failed}
+const inst = b64u.enc(crypto.getRandomValues(new Uint8Array(6)));  // this page load
+let nextIndex = 1, finished = false;
+
+function setConn(text, cls = "") { const c = $("conn"); c.textContent = text; c.className = cls; }
+function refresh() {
+  const done = pages.filter((p) => p.state === "done").length;
+  const waiting = pages.filter((p) => p.state === "queued" || p.state === "sending").length;
+  $("status").textContent = waiting ? `Sending… ${done} of ${pages.length} on the desktop.`
+    : pages.length ? `${done} page(s) on the desktop.` : "Tap Add page to photograph a page.";
+  $("done").disabled = !(channelOpen() && done > 0 && waiting === 0);
+}
+function setPageState(p, state, label) {
+  p.state = state;
+  p.el.querySelector(".state").textContent = label;
+  p.el.classList.toggle("failed", state === "failed");
+  refresh();
+}
+function addPage(file) {
+  const p = { i: nextIndex++, file, state: "queued" };
+  p.el = document.createElement("div");
+  p.el.className = "page";
+  p.el.innerHTML = `<img alt=""><span class="badge">${p.i}</span><span class="state">…</span>`;
+  p.el.querySelector("img").src = URL.createObjectURL(file);
+  p.el.addEventListener("click", () => { if (p.state === "failed") { setPageState(p, "queued", "…"); pump(); } });
+  $("grid").appendChild(p.el);
+  pages.push(p);
+  refresh();
+  pump();
+}
+
+// ---------- signalling over ntfy ----------
+async function publish(topic, body) {
+  const r = await fetch(`${relay}/${topic}`, { method: "POST", body });
+  if (!r.ok) throw new Error(`relay: HTTP ${r.status}`);
+}
+function subscribe(topic, onText) {
+  return new Promise((resolve) => {
+    const es = new EventSource(`${relay}/${topic}/sse?since=all`);  // includes the cached config message
+    es.onopen = () => resolve(es);
+    es.onmessage = (e) => {
+      try { const m = JSON.parse(e.data); if (m.event === "message" && m.message) onText(m.message); } catch {}
+    };
+    es.onerror = () => { if (!finished) setConn("relay…", "bad"); };
+  });
+}
+
+// ---------- WebRTC ----------
+let pc = null, dc = null, cid = null, retryTimer = null, sending = false, ackWaiter = null;
+const channelOpen = () => dc && dc.readyState === "open";
+
+function gathered(conn, ms) {
+  return new Promise((res) => {
+    if (conn.iceGatheringState === "complete") return res();
+    const t = setTimeout(res, ms);
+    conn.addEventListener("icegatheringstatechange", () => {
+      if (conn.iceGatheringState === "complete") { clearTimeout(t); res(); }
+    });
+  });
+}
+
+function scheduleReconnect(delay = 1000) {
+  if (finished) return;
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, delay);
+}
+
+async function connect() {
+  if (finished) return;
+  clearTimeout(retryTimer);
+  if (pc) { try { pc.close(); } catch {} }
+  setConn("connecting…");
+  const myCid = cid = crypto.randomUUID();
+  const conn = pc = new RTCPeerConnection({ iceServers });
+  const ch = dc = conn.createDataChannel("pages", { ordered: true });
+  ch.binaryType = "arraybuffer";
+  ch.bufferedAmountLowThreshold = 1024 * 1024;
+  ch.onopen = () => { if (cid !== myCid) return; clearTimeout(retryTimer); setConn("connected", "ok"); refresh(); pump(); };
+  ch.onclose = () => { if (cid !== myCid) return; setConn("reconnecting…", "bad"); refresh(); scheduleReconnect(); };
+  ch.onmessage = (e) => { if (cid === myCid) onChannelMessage(e.data); };
+  conn.onconnectionstatechange = () => {
+    if (cid === myCid && conn.connectionState === "failed") { setConn("reconnecting…", "bad"); scheduleReconnect(); }
+  };
+  try {
+    await conn.setLocalDescription(await conn.createOffer());
+    await gathered(conn, 3000);
+    if (cid !== myCid) return;
+    await publish(`${session}-d`, await seal({ type: "offer", cid: myCid, sdp: conn.localDescription.sdp, t: Date.now() }, "to-desktop"));
+  } catch (e) {
+    console.error(e);
+    setConn("offline", "bad");
+  }
+  scheduleReconnect(15000);  // no answer within 15 s → try again (cancelled once the channel opens)
+}
+
+async function onSignal(text) {
+  let m;
+  try { m = await unseal(text, "to-phone"); } catch { return; }  // not for us / tampered
+  if (m.type === "config") { iceServers = m.iceServers; gotConfig(); return; }
+  if (m.type === "answer" && m.cid === cid && pc.signalingState === "have-local-offer") {
+    await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+  }
+}
+
+// ---------- page transfer ----------
+function onChannelMessage(data) {
+  if (typeof data !== "string") return;
+  const m = JSON.parse(data);
+  if ((m.type === "ack" || m.type === "nack") && ackWaiter && ackWaiter.i === m.i) ackWaiter.resolve(m);
+  if (m.type === "bye") showFinished();
+}
+
+function drained(ch) {
+  return new Promise((res, rej) => {
+    if (ch.bufferedAmount <= HIGH_WATER) return res();
+    const done = () => { ch.removeEventListener("bufferedamountlow", done); ch.removeEventListener("close", fail); res(); };
+    const fail = () => { ch.removeEventListener("bufferedamountlow", done); rej(new Error("channel closed")); };
+    ch.addEventListener("bufferedamountlow", done);
+    ch.addEventListener("close", fail);
+  });
+}
+
+async function pump() {
+  if (sending || !channelOpen()) return;
+  const p = pages.find((x) => x.state === "queued");
+  if (!p) return;
+  sending = true;
+  const ch = dc;
+  setPageState(p, "sending", "0%");
+  try {
+    const buf = await p.file.arrayBuffer();
+    ch.send(JSON.stringify({ type: "page", inst, i: p.i, size: buf.byteLength, mime: p.file.type }));
+    for (let off = 0; off < buf.byteLength; off += CHUNK) {
+      await drained(ch);
+      ch.send(buf.slice(off, off + CHUNK));
+      if (off % (CHUNK * 32) === 0) p.el.querySelector(".state").textContent = `${Math.round((100 * off) / buf.byteLength)}%`;
+    }
+    const reply = await new Promise((resolve, reject) => {
+      ackWaiter = { i: p.i, resolve };
+      ch.send(JSON.stringify({ type: "end", inst, i: p.i }));
+      ch.addEventListener("close", () => reject(new Error("channel closed")), { once: true });
+    });
+    if (reply.type === "ack") setPageState(p, "done", "✓");
+    else { setPageState(p, "failed", "✗ tap to retry"); console.warn(reply.error); }
+  } catch (e) {
+    if (p.state === "sending") setPageState(p, "queued", "…");  // resent after reconnecting
+  } finally {
+    ackWaiter = null;
+    sending = false;
+  }
+  pump();
+}
+
+function showFinished() {
+  finished = true;
+  clearTimeout(retryTimer);
+  $("main").style.display = "none";
+  $("bar").style.display = "none";
+  $("finished").style.display = "block";
+  setTimeout(() => { try { pc.close(); } catch {} }, 500);
+}
+
+// ---------- start ----------
+for (const id of ["cam", "pick"]) {
+  const input = $(id);
+  input.addEventListener("change", () => { for (const f of input.files) addPage(f); input.value = ""; });
+}
+$("done").addEventListener("click", () => { $("done").disabled = true; dc.send(JSON.stringify({ type: "done" })); });
+// Android may drop the connection while the camera app is in front; reconnect on return.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !finished && !channelOpen()) connect();
+});
+
+if (!session || !keyB64 || !/^[A-Za-z0-9_-]{10,60}$/.test(session)) {
+  $("main").style.display = "none";
+  $("bar").style.display = "none";
+  $("invalid").style.display = "block";
+} else {
+  key = await crypto.subtle.importKey("raw", b64u.dec(keyB64), "AES-GCM", false, ["encrypt", "decrypt"]);
+  await subscribe(`${session}-p`, onSignal);
+  await Promise.race([configReady, new Promise((r) => setTimeout(r, 5000))]);
+  connect();
+}
+</script>
+</body></html>
