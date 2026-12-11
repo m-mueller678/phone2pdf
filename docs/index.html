@@ -181,26 +181,20 @@ $("del").onclick = () => {
 
 // ---------- camera ----------
 let track = null, imageCapture = null, photoSize = null, capturing = false, torchOn = false;
+let photoFailures = 0, lastPhotoError = "", cameraInfo = "";
+
+async function imageSize(blob) {
+  try { const b = await createImageBitmap(blob); const s = `${b.width}x${b.height}`; b.close(); return s; } catch { return "?"; }
+}
 const video = $("view");
 
-async function startCamera() {
-  if (!navigator.mediaDevices?.getUserMedia) return false;
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } },
-    });
-    track = stream.getVideoTracks()[0];
-    video.srcObject = stream;
-    await video.play().catch(() => {});
-  } catch (e) {
-    console.warn("camera unavailable:", e);
-    return false;
-  }
-  const caps = track.getCapabilities?.() || {};
-  if (caps.focusMode?.includes("continuous")) track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
-  $("torch").hidden = !caps.torch;
+async function openCamera(videoConstraints) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints });
+  track = stream.getVideoTracks()[0];
+  video.srcObject = stream;
+  await video.play().catch(() => {});
   imageCapture = null;
+  photoSize = null;
   if ("ImageCapture" in window) {
     try {
       imageCapture = new ImageCapture(track);
@@ -208,6 +202,42 @@ async function startCamera() {
       if (pc.imageWidth?.max) photoSize = { imageWidth: pc.imageWidth.max, imageHeight: pc.imageHeight.max };
     } catch { /* takePhoto may still work without size hints */ }
   }
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) return false;
+  try {
+    await openCamera({ facingMode: { ideal: "environment" } });
+  } catch (e) {
+    console.warn("camera unavailable:", e);
+    return false;
+  }
+  // Re-open the same camera in the largest video mode that has the shape of its still photos
+  // (the sensor), so the viewfinder shows what a photo will contain. Without photo
+  // capabilities, use the largest mode the camera offers.
+  const caps = track.getCapabilities?.() || {};
+  if (caps.width?.max && caps.height?.max) {
+    // Capabilities and photo sizes share the sensor orientation, so the aspect applies directly.
+    const aspect = photoSize ? photoSize.imageWidth / photoSize.imageHeight : caps.width.max / caps.height.max;
+    let w = caps.width.max, h = Math.round(w / aspect);
+    if (h > caps.height.max) { h = caps.height.max; w = Math.round(h * aspect); }
+    const st = track.getSettings();
+    if (st.width * st.height < w * h) {
+      track.stop();
+      try {
+        await openCamera({ deviceId: { exact: st.deviceId }, width: { ideal: w }, height: { ideal: h }, aspectRatio: { ideal: aspect } });
+      } catch (e) {
+        console.warn("could not switch camera mode:", e);
+        await openCamera({ deviceId: { exact: st.deviceId } });
+      }
+    }
+  }
+  const caps2 = track.getCapabilities?.() || {};
+  if (caps2.focusMode?.includes("continuous")) track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+  $("torch").hidden = !caps2.torch;
+  const st = track.getSettings();
+  cameraInfo = `video ${st.width}x${st.height}` + (photoSize ? `, photos ${photoSize.imageWidth}x${photoSize.imageHeight}` : "");
+  console.log("camera:", cameraInfo);
   return true;
 }
 
@@ -229,16 +259,32 @@ async function capture() {
   $("shutter").classList.add("busy");
   $("flash").classList.add("on"); requestAnimationFrame(() => requestAnimationFrame(() => $("flash").classList.remove("on")));
   navigator.vibrate?.(15);
-  let blob = null;
+  let blob = null, how = "";
   if (imageCapture) {
-    try {
-      // Full sensor resolution where the browser supports it (Chrome on Android).
-      blob = await timeout(imageCapture.takePhoto(photoSize || {}), 5000);
-    } catch (e) {
-      console.warn("takePhoto failed, using the video frame instead:", e.message);
-      imageCapture = null;  // don't pay the timeout again
+    // A real still photo (camera ISP, full sensor) where the browser supports it. Try the
+    // browser's defaults first, then the largest advertised size. Give up only after
+    // repeated failures, so one slow capture doesn't downgrade the whole session.
+    for (const opts of photoSize ? [{}, photoSize] : [{}]) {
+      try {
+        blob = await timeout(imageCapture.takePhoto(opts), 8000);
+        how = `photo ${await imageSize(blob)}`;
+        photoFailures = 0;
+        break;
+      } catch (e) {
+        lastPhotoError = `${e.name || "Error"}: ${e.message}`;
+        console.warn("takePhoto failed:", lastPhotoError, opts);
+      }
+    }
+    if (!blob && ++photoFailures >= 2) {
+      imageCapture = null;
+      say(`Full-resolution photos unavailable (${lastPhotoError}) – using video frames`);
     }
   }
+  if (!blob) {
+    blob = await grabFrame();
+    how = `video frame ${video.videoWidth}x${video.videoHeight}` + (lastPhotoError ? ` (takePhoto: ${lastPhotoError})` : " (no ImageCapture)");
+  }
+  blob.capture = `${how} [${cameraInfo}]`;
   if (!blob) blob = await grabFrame();
   if (torchOn) track.applyConstraints({ advanced: [{ torch: true }] }).catch(() => {});  // takePhoto may reset it
   capturing = false;
@@ -374,7 +420,7 @@ async function pump() {
     } else {
       setState(p, "sending", "0%");
       const buf = await p.blob.arrayBuffer();
-      ch.send(JSON.stringify({ type: "page", inst, i: p.i, size: buf.byteLength, mime: p.blob.type }));
+      ch.send(JSON.stringify({ type: "page", inst, i: p.i, size: buf.byteLength, mime: p.blob.type, capture: p.blob.capture || "file" }));
       for (let off = 0; off < buf.byteLength; off += CHUNK) {
         await drained(ch);
         ch.send(buf.slice(off, off + CHUNK));

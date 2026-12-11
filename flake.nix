@@ -1,5 +1,5 @@
 {
-  description = "phonescan: photograph pages with your phone, fix them with Perspec, assemble them in NAPS2";
+  description = "phonescan: photograph pages with your phone, crop and clean them up on the desktop, export a PDF";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -8,61 +8,63 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      lib = pkgs.lib;
 
-      # Perspec's own flake only provides a dev shell, so wrap the official AppImage.
-      perspec = pkgs.appimageTools.wrapType2 rec {
-        pname = "perspec";
-        version = "1.2.1.0";
-        src = pkgs.fetchurl {
-          url = "https://github.com/ad-si/Perspec/releases/download/v${version}/Perspec_x86_64.AppImage";
-          hash = "sha256-QQjeliPq8FT6wXfIdYRCrmYaqAzss3ah7rc5nggecW8=";
+      # Loaded at runtime by winit/glutin (dlopen), so they go on the rpath.
+      runtimeLibs = with pkgs; [
+        vulkan-loader # wgpu: Vulkan, falling back to
+        libGL # EGL/OpenGL (libglvnd; drivers come from /run/opengl-driver on NixOS)
+        libxkbcommon
+        wayland
+        libx11
+        libxcursor
+        libxrandr
+        libxi
+      ];
+
+      phonescan = pkgs.rustPlatform.buildRustPackage {
+        pname = "phonescan";
+        version = "0.1.0";
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./src
+          ];
         };
+        cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.aws-lc ]; # TLS for the relay connection (aws-lc-sys links the system copy)
+        postFixup = ''
+          patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/phonescan
+        '';
+        meta.mainProgram = "phonescan";
       };
 
-      python = pkgs.python3.withPackages (ps: [
-        ps.aiortc
-        ps.cryptography
-        ps.pillow
-      ]);
-
       testPython = pkgs.python3.withPackages (ps: [
-        ps.aiortc
-        ps.cryptography
         ps.pillow
         ps.playwright
       ]);
-
-      phonescan = pkgs.writeShellApplication {
-        name = "phonescan";
-        runtimeInputs = [
-          perspec
-          pkgs.naps2
-          pkgs.qrencode
-        ];
-        text = ''
-          exec ${python}/bin/python3 -I ${./phonescan.py} "$@"
-        '';
-      };
     in
     {
-      packages.${system} = {
-        default = phonescan;
-        inherit perspec phonescan;
-        naps2 = pkgs.naps2;
-      };
+      packages.${system}.default = phonescan;
 
       apps.${system}.default = {
         type = "app";
-        program = "${phonescan}/bin/phonescan";
+        program = lib.getExe phonescan;
       };
 
       devShells.${system}.default = pkgs.mkShell {
+        inputsFrom = [ phonescan ];
         packages = [
+          pkgs.cargo
+          pkgs.rustc
+          pkgs.clippy
+          pkgs.rustfmt
           testPython
-          perspec
-          pkgs.naps2
-          pkgs.qrencode
         ];
+        LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
         # Headless Chromium for tests/e2e.py
         PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
         PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";

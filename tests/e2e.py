@@ -1,10 +1,11 @@
-"""End-to-end test: headless Chromium plays the phone, phonescan.py the desktop.
+"""End-to-end test: headless Chromium plays the phone, `phonescan --headless` the desktop.
 
 Uses the real ntfy.sh relay and STUN server. Run inside `nix develop`:
     python tests/e2e.py
 """
 
 import functools
+import os
 import re
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,9 +43,9 @@ def main() -> None:
     threading.Thread(target=web.serve_forever, daemon=True).start()
     page_url = f"http://127.0.0.1:{web.server_port}/"
 
+    binary = os.environ.get("PHONESCAN_BIN", str(ROOT / "target" / "release" / "phonescan"))
     desktop = subprocess.Popen(
-        [sys.executable, "-I", str(ROOT / "phonescan.py"), "--page-url", page_url, "--print-url",
-         "--no-postprocess", "--dir", str(tmp / "scans")],
+        [binary, "--page-url", page_url, "--print-url", "--headless", "--dir", str(tmp / "scans")],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     log: list[str] = []
@@ -105,9 +106,10 @@ def main() -> None:
         folder = next((tmp / "scans").iterdir())
         files = sorted(f.name for f in folder.iterdir())
         assert files == ["page-0002.jpg", "page-0003.jpg", "page-0004.jpg"], files
-        print("camera shot size:", Image.open(folder / "page-0002.jpg").size)
-        assert Image.open(folder / "page-0003.jpg").size == (3000, 4000)
-        assert Image.open(folder / "page-0004.jpg").size == (1200, 1600), "EXIF rotation not applied"
+        size = lambda name: ImageOps.exif_transpose(Image.open(folder / name)).size  # originals keep their EXIF
+        print("camera shot size:", size("page-0002.jpg"))
+        assert size("page-0003.jpg") == (3000, 4000)
+        assert size("page-0004.jpg") == (1200, 1600), "EXIF rotation lost"
         ok = True
     finally:
         if desktop.poll() is None:
