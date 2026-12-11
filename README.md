@@ -18,8 +18,8 @@ nix run github:m-mueller678/phone2pdf -- a.jpg   # open existing photos instead
      the photo around it (20 % of the view). The page is detected automatically.
    - Drag a corner to adjust the crop; a magnifier shows the area under it.
    - Rotate left/right (`Shift+R` / `R`), presets Original / Color / Gray / B/W (`1`–`4`).
-3. **Export PDF** writes `scan-<date>.pdf` into the session folder (`~/scans/<date_time>/`,
-   which also holds the received photos).
+3. **Export PDF** writes `scan-<date>.pdf` into the session folder (`./scans/<date_time>/`, relative to where you start
+   phonescan; it also holds the received photos and a `capture.log`).
 
 `phonescan --export out.pdf --preset bw a.jpg b.jpg` auto-crops and exports without a window.
 
@@ -48,7 +48,7 @@ imageproc (perspective warp), lopdf (PDF).
 | `--ice-servers FILE` / `$PHONESCAN_ICE_SERVERS` | JSON list of STUN/TURN servers, e.g. `[{"urls": "turn:…", "username": "…", "credential": "…"}]` |
 | `--relay URL` | a different (e.g. self-hosted) ntfy server |
 | `--preset NAME` | initial preset: `original`, `color`, `gray`, `bw` |
-| `--dir DIR` | where sessions are stored (default `~/scans`) |
+| `--dir DIR` | where sessions are stored (default `./scans`) |
 | `--headless` | receive without a window, exit when the phone taps Done |
 
 If the phone can't connect directly (strict mobile network, guest Wi-Fi, desktop

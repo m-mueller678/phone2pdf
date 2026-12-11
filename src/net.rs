@@ -28,7 +28,13 @@ pub enum NetEvent {
     Page { seq: u32, path: PathBuf, prepared: crate::scan::Prepared },
     Deleted { seq: u32 },
     PhoneDone,
+    /// The phone runs a different page version than this build expects.
+    PageMismatch { phone: Option<u64> },
 }
+
+/// Version of the desktop <-> phone page protocol. Bump together with PROTOCOL in
+/// docs/index.html whenever the desktop needs a newer page.
+pub const PROTOCOL: u64 = 2;
 
 pub type Sink = Arc<dyn Fn(NetEvent) + Send + Sync>;
 
@@ -115,7 +121,7 @@ pub async fn run(session: Session, sink: Sink) -> Result<()> {
             v
         })
         .collect();
-    let config = sbox.seal(&json!({"type": "config", "iceServers": ice_json, "t": now_ms()}), "to-phone");
+    let config = sbox.seal(&json!({"type": "config", "iceServers": ice_json, "t": now_ms(), "protocol": PROTOCOL}), "to-phone");
     loop {
         match http.post(&to_phone).body(config.clone()).send().await.and_then(|r| r.error_for_status()) {
             Ok(_) => break,
@@ -142,6 +148,10 @@ pub async fn run(session: Session, sink: Sink) -> Result<()> {
         let (Some(cid), Some(sdp), Some(t)) = (msg["cid"].as_str(), msg["sdp"].as_str(), msg["t"].as_f64()) else { continue };
         if (now_ms() - t).abs() > MAX_SIGNAL_AGE_MS || !answered.insert(cid.to_string()) {
             continue;
+        }
+        let phone = msg["protocol"].as_u64();
+        if phone != Some(PROTOCOL) {
+            sink(NetEvent::PageMismatch { phone });
         }
         if let Some(old) = current.take() {
             let _ = old.close().await;
@@ -312,6 +322,7 @@ async fn channel_loop(dc: Arc<dyn DataChannel>, store: Arc<Mutex<Store>>, sink: 
                     Ok((prepared, bytes)) => {
                         std::fs::write(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
                         store.lock().unwrap().files.insert(seq, path.clone());
+                        log_capture(&path, seq, &c.capture);
                         sink(NetEvent::Page { seq, path, prepared });
                         sink(NetEvent::Status(format!("page {seq}: {}", c.capture)));
                         reply(&dc, json!({"type": "ack", "i": c.i})).await?;
@@ -342,6 +353,15 @@ async fn channel_loop(dc: Arc<dyn DataChannel>, store: Arc<Mutex<Store>>, sink: 
         }
     }
     Ok(())
+}
+
+/// Append the phone's capture details to `capture.log` in the session folder.
+fn log_capture(page: &std::path::Path, seq: u32, capture: &str) {
+    use std::io::Write;
+    let Some(dir) = page.parent() else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("capture.log")) {
+        let _ = writeln!(f, "{} page {seq}: {capture}", chrono::Local::now().format("%H:%M:%S"));
+    }
 }
 
 async fn reply(dc: &Arc<dyn DataChannel>, v: Value) -> Result<()> {

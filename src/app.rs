@@ -88,6 +88,21 @@ pub struct App {
     export_dir: PathBuf,
     export: Option<Arc<Mutex<Export>>>,
     pending_loads: usize,
+    page_warning: Option<String>,
+}
+
+pub fn mismatch_text(phone: Option<u64>) -> String {
+    let phone = phone.map_or("an older one".to_string(), |v| v.to_string());
+    format!(
+        "Phone page protocol {phone}, this app {}. Deploy docs/ to GitHub Pages and reload the page on the phone.",
+        crate::net::PROTOCOL
+    )
+}
+
+fn warning_banner(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::new().fill(Color32::from_rgb(150, 30, 30)).inner_margin(8.0).corner_radius(4.0).show(ui, |ui| {
+        ui.colored_label(Color32::WHITE, text);
+    });
 }
 
 impl App {
@@ -108,6 +123,7 @@ impl App {
             export_dir: opts.export_dir,
             export: None,
             pending_loads,
+            page_warning: None,
         }
     }
 
@@ -142,6 +158,7 @@ impl App {
                     }
                 }
                 Incoming::Net(NetEvent::PhoneDone) => self.status = "phone finished".into(),
+                Incoming::Net(NetEvent::PageMismatch { phone }) => self.page_warning = Some(mismatch_text(phone)),
                 Incoming::Loaded(path, result) => {
                     self.pending_loads = self.pending_loads.saturating_sub(1);
                     match result {
@@ -226,6 +243,9 @@ impl App {
                 let avail = ui.available_size();
                 let side = (avail.y - 160.0).min(avail.x - 40.0).clamp(120.0, 520.0);
                 ui.add_space(((avail.y - side - 120.0) / 2.0).max(10.0));
+                if let Some(w) = &self.page_warning {
+                    warning_banner(ui, w);
+                }
                 if let Some(qr) = &self.qr {
                     ui.heading("Scan with your phone");
                     ui.add_space(12.0);
@@ -509,6 +529,10 @@ impl eframe::App for App {
         }
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
+            if let Some(w) = &self.page_warning {
+                warning_banner(ui, w);
+                ui.add_space(2.0);
+            }
             self.toolbar(ui);
             ui.add_space(2.0);
         });

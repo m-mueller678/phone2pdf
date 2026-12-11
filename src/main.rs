@@ -40,7 +40,7 @@ struct Cli {
     #[arg(long, env = "PHONESCAN_ICE_SERVERS")]
     ice_servers: Option<PathBuf>,
 
-    /// Where received photos and exported PDFs go (a sub-folder per session).
+    /// Where received photos and exported PDFs go (a sub-folder per session) [default: ./scans].
     #[arg(long)]
     dir: Option<PathBuf>,
 
@@ -95,7 +95,7 @@ fn main() -> Result<()> {
     }
 
     let receive = cli.files.is_empty();
-    let base = cli.dir.clone().unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("scans"));
+    let base = cli.dir.clone().unwrap_or_else(|| PathBuf::from("scans"));
     let session = if receive {
         let folder = base.join(chrono::Local::now().format("%Y-%m-%d_%H%M%S").to_string());
         std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
@@ -168,6 +168,9 @@ fn headless(session: net::Session) -> Result<()> {
             let mut n = count.lock().unwrap();
             *n -= 1;
             println!("  page {seq} deleted – {n} total");
+        }
+        net::NetEvent::PageMismatch { phone } => {
+            println!("  WARNING: {}", app::mismatch_text(phone));
         }
         net::NetEvent::PhoneDone => {
             println!("  phone finished");

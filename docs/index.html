@@ -17,6 +17,8 @@
            padding: calc(10px + env(safe-area-inset-top)) 12px 10px; background: linear-gradient(#000a, #0000); }
   .pill { font-size: .8rem; font-weight: 600; border-radius: 999px; padding: 2px 10px; background: #fff3; }
   .pill.ok { background: #16a34a; } .pill.bad { background: #dc2626; }
+  #outdated { display: none; position: fixed; left: 8px; right: 8px; top: calc(64px + env(safe-area-inset-top));
+              background: #b91c1c; color: #fff; border-radius: 10px; padding: 10px 12px; font-size: .9rem; }
   #msg { font-size: .85rem; opacity: .85; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .icon { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #fff3; color: #fff; font-size: 1.2rem; }
   .icon.on { background: #facc15; color: #000; }
@@ -61,6 +63,7 @@
   <button id="torch" class="icon" hidden aria-label="Light">🔦</button>
 </header>
 
+<div id="outdated"></div>
 <div id="strip"></div>
 
 <footer>
@@ -91,6 +94,16 @@ let iceServers = [{ urls: "stun:stun.l.google.com:19302" }];  // replaced by the
 let gotConfig;
 const configReady = new Promise((res) => { gotConfig = res; });
 const CHUNK = 16 * 1024;
+
+// Bump together with PROTOCOL in src/net.rs whenever the desktop needs a newer page.
+const PROTOCOL = 2;
+function checkVersion(desktop) {
+  if (desktop === PROTOCOL) return;
+  const el = document.getElementById("outdated");
+  el.textContent = `This page speaks protocol ${PROTOCOL}, the desktop app ${desktop ?? "an older one"}. ` +
+    "Deploy docs/ to GitHub Pages, then reload this page.";
+  el.style.display = "block";
+}
 const HIGH_WATER = 4 * 1024 * 1024;
 
 const $ = (id) => document.getElementById(id);
@@ -364,7 +377,7 @@ async function connect() {
     await conn.setLocalDescription(await conn.createOffer());
     await gathered(conn, 3000);
     if (cid !== myCid) return;
-    await publish(`${session}-d`, await seal({ type: "offer", cid: myCid, sdp: conn.localDescription.sdp, t: Date.now() }, "to-desktop"));
+    await publish(`${session}-d`, await seal({ type: "offer", cid: myCid, sdp: conn.localDescription.sdp, t: Date.now(), protocol: PROTOCOL }, "to-desktop"));
   } catch (e) {
     console.error(e);
     setConn("offline", "bad");
@@ -375,7 +388,7 @@ async function connect() {
 async function onSignal(text) {
   let m;
   try { m = await unseal(text, "to-phone"); } catch { return; }  // not for us / tampered
-  if (m.type === "config") { iceServers = m.iceServers; gotConfig(); return; }
+  if (m.type === "config") { iceServers = m.iceServers; checkVersion(m.protocol); gotConfig(); return; }
   if (m.type === "answer" && m.cid === cid && pc.signalingState === "have-local-offer") {
     await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
   }

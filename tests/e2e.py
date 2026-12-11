@@ -100,11 +100,14 @@ def main() -> None:
 
             page.click("#done")
             expect(page.locator("#finished")).to_be_visible(timeout=10_000)
+            expect(page.locator("#outdated")).to_be_hidden()  # page and desktop versions match
             browser.close()
 
         desktop.wait(timeout=15)
         folder = next((tmp / "scans").iterdir())
-        files = sorted(f.name for f in folder.iterdir())
+        files = sorted(f.name for f in folder.iterdir() if f.suffix == ".jpg")
+        log = (folder / "capture.log").read_text()
+        assert log.count(" page ") == 4, log
         assert files == ["page-0002.jpg", "page-0003.jpg", "page-0004.jpg"], files
         size = lambda name: ImageOps.exif_transpose(Image.open(folder / name)).size  # originals keep their EXIF
         print("camera shot size:", size("page-0002.jpg"))
