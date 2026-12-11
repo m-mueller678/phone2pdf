@@ -137,6 +137,13 @@ class Receiver:
         elif m["type"] == "end" and self.cur is not None:
             cur, self.cur = self.cur, None
             asyncio.ensure_future(self.finish(cur))
+        elif m["type"] == "delete":
+            seq = self.session.ids.get((str(m["inst"]), int(m["i"])))
+            path = self.session.pages.pop(seq, None)
+            if path is not None:
+                path.unlink(missing_ok=True)
+                print(f"  page {seq} deleted – {len(self.session.pages)} total", flush=True)
+            self.send({"type": "ack", "i": m["i"]})
         elif m["type"] == "done":
             self.send({"type": "bye"})
             self.done.set()

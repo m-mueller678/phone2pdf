@@ -3,56 +3,89 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#000">
 <title>phonescan</title>
 <style>
-  :root { color-scheme: light dark; --accent: #2563eb; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; padding: 16px 16px 160px; }
-  h1 { font-size: 1.1rem; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
-  #conn { font-size: .8rem; font-weight: 500; border-radius: 999px; padding: 1px 10px; background: #8883; }
-  #conn.ok { background: #16a34a; color: #fff; }
-  #conn.bad { background: #dc2626; color: #fff; }
-  #status { opacity: .7; margin: 0 0 12px; }
-  #grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .page { position: relative; aspect-ratio: 3/4; border-radius: 8px; overflow: hidden; background: #8882; }
-  .page img { width: 100%; height: 100%; object-fit: cover; }
-  .page .badge, .page .state { position: absolute; background: #000a; color: #fff; border-radius: 999px;
-                               padding: 0 8px; font-size: .8rem; }
-  .page .badge { left: 6px; top: 6px; }
-  .page .state { right: 6px; bottom: 6px; }
-  .page.failed { outline: 3px solid #dc2626; }
-  .bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
-         display: grid; grid-template-columns: 1fr auto; gap: 8px; background: Canvas; border-top: 1px solid #8884; }
-  .btn { display: flex; align-items: center; justify-content: center; min-height: 64px; border-radius: 14px;
-         font-size: 1.1rem; font-weight: 600; border: 0; cursor: pointer; }
-  .primary { background: var(--accent); color: #fff; }
-  .secondary { background: #8883; color: inherit; padding: 0 16px; }
-  .done { grid-column: 1 / -1; background: #16a34a; color: #fff; min-height: 48px; }
-  .btn:disabled { opacity: .4; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+               font: 16px/1.4 system-ui, sans-serif; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+  #flash.on { opacity: .7; transition: none; }
+
+  header { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 8px; align-items: center;
+           padding: calc(10px + env(safe-area-inset-top)) 12px 10px; background: linear-gradient(#000a, #0000); }
+  .pill { font-size: .8rem; font-weight: 600; border-radius: 999px; padding: 2px 10px; background: #fff3; }
+  .pill.ok { background: #16a34a; } .pill.bad { background: #dc2626; }
+  #msg { font-size: .85rem; opacity: .85; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .icon { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #fff3; color: #fff; font-size: 1.2rem; }
+  .icon.on { background: #facc15; color: #000; }
+
+  #strip { position: fixed; left: 0; right: 0; bottom: calc(118px + env(safe-area-inset-bottom)); display: flex; gap: 6px;
+           padding: 0 12px; overflow-x: auto; scrollbar-width: none; }
+  .thumb { position: relative; flex: 0 0 52px; height: 68px; border-radius: 6px; overflow: hidden; background: #fff2;
+           border: 2px solid #fff6; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .thumb .st { position: absolute; right: 2px; bottom: 2px; min-width: 18px; height: 18px; border-radius: 9px; padding: 0 4px;
+               font-size: 11px; line-height: 18px; text-align: center; background: #000a; }
+  .thumb.done { border-color: #16a34a; } .thumb.done .st { background: #16a34a; }
+  .thumb.failed { border-color: #dc2626; } .thumb.failed .st { background: #dc2626; }
+
+  footer { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr auto 1fr;
+           align-items: center; padding: 14px 20px calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(#0000, #000c); }
+  #shutter { width: 84px; height: 84px; border-radius: 50%; border: 5px solid #fff; background: #fff;
+             box-shadow: inset 0 0 0 4px #000; }
+  #shutter:active { transform: scale(.94); }
+  #shutter.busy { background: #999; }
+  #pickLabel { justify-self: start; display: flex; align-items: center; justify-content: center; }
+  #done { justify-self: end; min-width: 92px; height: 48px; border-radius: 24px; border: 0; font-size: 1rem; font-weight: 700;
+          background: #16a34a; color: #fff; padding: 0 16px; }
+  #done:disabled { background: #fff3; color: #fff8; }
   input[type=file] { display: none; }
-  .center { text-align: center; margin-top: 30vh; padding: 0 16px; }
-  #finished, #invalid { display: none; }
+
+  .overlay { position: fixed; inset: 0; background: #000e; display: none; flex-direction: column; align-items: center;
+             justify-content: center; gap: 16px; padding: 24px; text-align: center; }
+  .overlay.show { display: flex; }
+  #preview img { max-width: 100%; max-height: 70vh; object-fit: contain; border-radius: 8px; }
+  .row { display: flex; gap: 12px; }
+  .btn { height: 48px; border-radius: 24px; border: 0; padding: 0 22px; font-size: 1rem; font-weight: 600; background: #fff3; color: #fff; }
+  .btn.red { background: #dc2626; }
 </style>
 </head><body>
-<main id="main">
-  <h1>phonescan <span id="conn">connecting…</span></h1>
-  <p id="status">Tap <b>Add page</b> to photograph a page.</p>
-  <div id="grid"></div>
-</main>
-<div id="finished" class="center"><h1>Sent to desktop ✓</h1><p>Continue on your computer.</p></div>
-<div id="invalid" class="center"><h1>No session</h1><p>Start <code>phonescan</code> on your computer and scan its QR code.</p></div>
-<div class="bar" id="bar">
-  <label class="btn primary">📷 Add page<input id="cam" type="file" accept="image/*" capture="environment"></label>
-  <label class="btn secondary" aria-label="Add from gallery">🖼<input id="pick" type="file" accept="image/*" multiple></label>
-  <button class="btn done" id="done" disabled>Done – send to desktop</button>
+<video id="view" playsinline muted autoplay></video>
+<div id="flash"></div>
+
+<header>
+  <span id="conn" class="pill">connecting…</span>
+  <span id="msg"></span>
+  <button id="torch" class="icon" hidden aria-label="Light">🔦</button>
+</header>
+
+<div id="strip"></div>
+
+<footer>
+  <label id="pickLabel" class="icon" aria-label="Add from gallery">🖼<input id="pick" type="file" accept="image/*" multiple></label>
+  <button id="shutter" aria-label="Take photo"></button>
+  <button id="done" disabled>Done</button>
+</footer>
+<input id="cam" type="file" accept="image/*" capture="environment">
+
+<div id="preview" class="overlay">
+  <img alt="">
+  <div id="previewInfo"></div>
+  <div class="row"><button id="del" class="btn red">Delete</button><button id="retry" class="btn">Retry</button><button id="close" class="btn">Close</button></div>
 </div>
+<div id="finished" class="overlay"><h1>Sent to desktop ✓</h1><p>Continue on your computer.</p></div>
+<div id="invalid" class="overlay"><h1>No session</h1><p>Start <code>phonescan</code> on your computer and scan its QR code.</p></div>
+
 <script type="module">
 // Protocol overview
 //  * The QR code links here with #s=<session>&k=<key> (the fragment never leaves the phone).
 //  * Signalling: the phone posts an encrypted WebRTC offer to the ntfy topic "<s>-d";
-//    the desktop posts the encrypted answer to "<s>-p". The relay only sees ciphertext.
+//    the desktop posts its encrypted config + answer to "<s>-p". The relay only sees ciphertext.
 //  * Pages travel over a WebRTC data channel (DTLS, end-to-end encrypted):
-//    {"type":"page",...} JSON, binary chunks, {"type":"end"}; the desktop replies "ack"/"nack".
+//    {"type":"page",...} JSON, binary chunks, {"type":"end"}; {"type":"delete"} removes a page.
+//    The desktop replies "ack"/"nack" for each.
 
 let iceServers = [{ urls: "stun:stun.l.google.com:19302" }];  // replaced by the desktop's "config" message
 let gotConfig;
@@ -89,36 +122,144 @@ async function unseal(text, aad) {
   return JSON.parse(dec.decode(await pipe(new Uint8Array(pt), new DecompressionStream("deflate-raw"))));
 }
 
-// ---------- UI state ----------
-const pages = [];            // {i, file, el, state: queued|sending|done|failed}
+// ---------- pages + UI ----------
+// state: queued → sending → done | failed;  done → deleting → (removed)
+const pages = [];
 const inst = b64u.enc(crypto.getRandomValues(new Uint8Array(6)));  // this page load
-let nextIndex = 1, finished = false;
+let nextIndex = 1, finished = false, previewed = null;
 
-function setConn(text, cls = "") { const c = $("conn"); c.textContent = text; c.className = cls; }
+function setConn(text, cls = "") { const c = $("conn"); c.textContent = text; c.className = "pill " + cls; }
+function say(text) { $("msg").textContent = text; }
 function refresh() {
   const done = pages.filter((p) => p.state === "done").length;
-  const waiting = pages.filter((p) => p.state === "queued" || p.state === "sending").length;
-  $("status").textContent = waiting ? `Sending… ${done} of ${pages.length} on the desktop.`
-    : pages.length ? `${done} page(s) on the desktop.` : "Tap Add page to photograph a page.";
-  $("done").disabled = !(channelOpen() && done > 0 && waiting === 0);
+  const busy = pages.some((p) => ["queued", "sending", "deleting"].includes(p.state));
+  $("done").textContent = done ? `Done (${done})` : "Done";
+  $("done").disabled = !(channelOpen() && done > 0 && !busy);
 }
-function setPageState(p, state, label) {
+function setState(p, state, label) {
   p.state = state;
-  p.el.querySelector(".state").textContent = label;
-  p.el.classList.toggle("failed", state === "failed");
+  p.el.className = "thumb " + state;
+  p.el.querySelector(".st").textContent = label;
   refresh();
 }
-function addPage(file) {
-  const p = { i: nextIndex++, file, state: "queued" };
+function addPage(blob) {
+  const p = { i: nextIndex++, blob, url: URL.createObjectURL(blob), state: "queued" };
   p.el = document.createElement("div");
-  p.el.className = "page";
-  p.el.innerHTML = `<img alt=""><span class="badge">${p.i}</span><span class="state">…</span>`;
-  p.el.querySelector("img").src = URL.createObjectURL(file);
-  p.el.addEventListener("click", () => { if (p.state === "failed") { setPageState(p, "queued", "…"); pump(); } });
-  $("grid").appendChild(p.el);
+  p.el.innerHTML = `<img alt=""><span class="st"></span>`;
+  p.el.querySelector("img").src = p.url;
+  p.el.addEventListener("click", () => openPreview(p));
+  $("strip").appendChild(p.el);
+  p.el.scrollIntoView({ inline: "end", behavior: "smooth" });
   pages.push(p);
-  refresh();
+  setState(p, "queued", p.i);
   pump();
+}
+function removePage(p) {
+  p.el.remove();
+  URL.revokeObjectURL(p.url);
+  pages.splice(pages.indexOf(p), 1);
+  refresh();
+}
+
+function openPreview(p) {
+  previewed = p;
+  $("preview").querySelector("img").src = p.url;
+  $("previewInfo").textContent = { queued: "Waiting to send", sending: "Sending…", done: "On the desktop",
+                                    failed: "The desktop could not read this image", deleting: "Deleting…" }[p.state];
+  $("retry").hidden = p.state !== "failed";
+  $("preview").classList.add("show");
+}
+$("close").onclick = () => $("preview").classList.remove("show");
+$("retry").onclick = () => { setState(previewed, "queued", previewed.i); $("preview").classList.remove("show"); pump(); };
+$("del").onclick = () => {
+  const p = previewed;
+  $("preview").classList.remove("show");
+  if (p.state === "done") { setState(p, "deleting", "…"); pump(); }
+  else if (p.state === "sending") p.deleteAfterSend = true;
+  else removePage(p);
+};
+
+// ---------- camera ----------
+let track = null, imageCapture = null, photoSize = null, capturing = false, torchOn = false;
+const video = $("view");
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) return false;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } },
+    });
+    track = stream.getVideoTracks()[0];
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+  } catch (e) {
+    console.warn("camera unavailable:", e);
+    return false;
+  }
+  const caps = track.getCapabilities?.() || {};
+  if (caps.focusMode?.includes("continuous")) track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+  $("torch").hidden = !caps.torch;
+  imageCapture = null;
+  if ("ImageCapture" in window) {
+    try {
+      imageCapture = new ImageCapture(track);
+      const pc = await imageCapture.getPhotoCapabilities();
+      if (pc.imageWidth?.max) photoSize = { imageWidth: pc.imageWidth.max, imageHeight: pc.imageHeight.max };
+    } catch { /* takePhoto may still work without size hints */ }
+  }
+  return true;
+}
+
+function timeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+}
+
+function grabFrame() {
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext("2d").drawImage(video, 0, 0);
+  return new Promise((res) => c.toBlob(res, "image/jpeg", 0.92));
+}
+
+async function capture() {
+  if (capturing || finished) return;
+  if (!track || track.readyState !== "live") { $("cam").click(); return; }  // no camera access: system camera app
+  capturing = true;
+  $("shutter").classList.add("busy");
+  $("flash").classList.add("on"); requestAnimationFrame(() => requestAnimationFrame(() => $("flash").classList.remove("on")));
+  navigator.vibrate?.(15);
+  let blob = null;
+  if (imageCapture) {
+    try {
+      // Full sensor resolution where the browser supports it (Chrome on Android).
+      blob = await timeout(imageCapture.takePhoto(photoSize || {}), 5000);
+    } catch (e) {
+      console.warn("takePhoto failed, using the video frame instead:", e.message);
+      imageCapture = null;  // don't pay the timeout again
+    }
+  }
+  if (!blob) blob = await grabFrame();
+  if (torchOn) track.applyConstraints({ advanced: [{ torch: true }] }).catch(() => {});  // takePhoto may reset it
+  capturing = false;
+  $("shutter").classList.remove("busy");
+  addPage(blob);
+}
+
+$("shutter").onclick = capture;
+$("torch").onclick = () => {
+  torchOn = !torchOn;
+  track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(() => {});
+  $("torch").classList.toggle("on", torchOn);
+};
+for (const id of ["cam", "pick"]) {
+  const input = $(id);
+  input.addEventListener("change", () => { for (const f of input.files) addPage(f); input.value = ""; });
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { if (!wakeLock && document.visibilityState === "visible") { wakeLock = await navigator.wakeLock?.request("screen"); wakeLock?.addEventListener("release", () => { wakeLock = null; }); } } catch {}
 }
 
 // ---------- signalling over ntfy ----------
@@ -133,7 +274,7 @@ function subscribe(topic, onText) {
     es.onmessage = (e) => {
       try { const m = JSON.parse(e.data); if (m.event === "message" && m.message) onText(m.message); } catch {}
     };
-    es.onerror = () => { if (!finished) setConn("relay…", "bad"); };
+    es.onerror = () => { if (!finished && !channelOpen()) setConn("relay…", "bad"); };
   });
 }
 
@@ -194,7 +335,7 @@ async function onSignal(text) {
   }
 }
 
-// ---------- page transfer ----------
+// ---------- transfer ----------
 function onChannelMessage(data) {
   if (typeof data !== "string") return;
   const m = JSON.parse(data);
@@ -212,30 +353,39 @@ function drained(ch) {
   });
 }
 
+function request(ch, i, last) {
+  return new Promise((resolve, reject) => {
+    ackWaiter = { i, resolve };
+    ch.send(JSON.stringify(last));
+    ch.addEventListener("close", () => reject(new Error("channel closed")), { once: true });
+  });
+}
+
 async function pump() {
   if (sending || !channelOpen()) return;
-  const p = pages.find((x) => x.state === "queued");
+  const p = pages.find((x) => x.state === "queued" || x.state === "deleting");
   if (!p) return;
   sending = true;
   const ch = dc;
-  setPageState(p, "sending", "0%");
   try {
-    const buf = await p.file.arrayBuffer();
-    ch.send(JSON.stringify({ type: "page", inst, i: p.i, size: buf.byteLength, mime: p.file.type }));
-    for (let off = 0; off < buf.byteLength; off += CHUNK) {
-      await drained(ch);
-      ch.send(buf.slice(off, off + CHUNK));
-      if (off % (CHUNK * 32) === 0) p.el.querySelector(".state").textContent = `${Math.round((100 * off) / buf.byteLength)}%`;
+    if (p.state === "deleting") {
+      await request(ch, p.i, { type: "delete", inst, i: p.i });
+      removePage(p);
+    } else {
+      setState(p, "sending", "0%");
+      const buf = await p.blob.arrayBuffer();
+      ch.send(JSON.stringify({ type: "page", inst, i: p.i, size: buf.byteLength, mime: p.blob.type }));
+      for (let off = 0; off < buf.byteLength; off += CHUNK) {
+        await drained(ch);
+        ch.send(buf.slice(off, off + CHUNK));
+        if (off % (CHUNK * 32) === 0) p.el.querySelector(".st").textContent = `${Math.round((100 * off) / buf.byteLength)}%`;
+      }
+      const reply = await request(ch, p.i, { type: "end", inst, i: p.i });
+      if (reply.type === "ack") setState(p, p.deleteAfterSend ? "deleting" : "done", p.deleteAfterSend ? "…" : "✓");
+      else { setState(p, "failed", "!"); console.warn(reply.error); }
     }
-    const reply = await new Promise((resolve, reject) => {
-      ackWaiter = { i: p.i, resolve };
-      ch.send(JSON.stringify({ type: "end", inst, i: p.i }));
-      ch.addEventListener("close", () => reject(new Error("channel closed")), { once: true });
-    });
-    if (reply.type === "ack") setPageState(p, "done", "✓");
-    else { setPageState(p, "failed", "✗ tap to retry"); console.warn(reply.error); }
   } catch (e) {
-    if (p.state === "sending") setPageState(p, "queued", "…");  // resent after reconnecting
+    if (p.state === "sending") setState(p, "queued", p.i);  // resent after reconnecting
   } finally {
     ackWaiter = null;
     sending = false;
@@ -246,30 +396,31 @@ async function pump() {
 function showFinished() {
   finished = true;
   clearTimeout(retryTimer);
-  $("main").style.display = "none";
-  $("bar").style.display = "none";
-  $("finished").style.display = "block";
+  track?.stop();
+  wakeLock?.release().catch(() => {});
+  $("finished").classList.add("show");
   setTimeout(() => { try { pc.close(); } catch {} }, 500);
 }
 
-// ---------- start ----------
-for (const id of ["cam", "pick"]) {
-  const input = $(id);
-  input.addEventListener("change", () => { for (const f of input.files) addPage(f); input.value = ""; });
-}
-$("done").addEventListener("click", () => { $("done").disabled = true; dc.send(JSON.stringify({ type: "done" })); });
-// Android may drop the connection while the camera app is in front; reconnect on return.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && !finished && !channelOpen()) connect();
+$("done").onclick = () => { $("done").disabled = true; dc.send(JSON.stringify({ type: "done" })); };
+
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || finished) return;
+  keepAwake();
+  if (!track || track.readyState === "ended") await startCamera();
+  if (!channelOpen()) connect();
 });
 
+// ---------- start ----------
 if (!session || !keyB64 || !/^[A-Za-z0-9_-]{10,60}$/.test(session)) {
-  $("main").style.display = "none";
-  $("bar").style.display = "none";
-  $("invalid").style.display = "block";
+  $("invalid").classList.add("show");
 } else {
   key = await crypto.subtle.importKey("raw", b64u.dec(keyB64), "AES-GCM", false, ["encrypt", "decrypt"]);
-  await subscribe(`${session}-p`, onSignal);
+  // Camera first: with camera permission Chrome also exposes local addresses to WebRTC,
+  // which helps the direct connection when phone and desktop share a Wi-Fi.
+  const [camOk] = await Promise.all([startCamera(), subscribe(`${session}-p`, onSignal)]);
+  say(camOk ? "" : "No camera access – the shutter opens the camera app");
+  keepAwake();
   await Promise.race([configReady, new Promise((r) => setTimeout(r, 5000))]);
   connect();
 }

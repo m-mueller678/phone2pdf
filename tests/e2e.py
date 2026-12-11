@@ -62,21 +62,40 @@ def main() -> None:
     ok = False
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
-            page = browser.new_page()
+            browser = p.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            ctx = browser.new_context(permissions=["camera"])
+            page = ctx.new_page()
             page.on("console", lambda m: print("  [phone]", m.text))
             page.goto(url)
             t0 = time.time()
             expect(page.locator("#conn")).to_have_text("connected", timeout=40_000)
             print(f"connected after {time.time() - t0:.1f}s")
             assert "#" not in page.url, "key should be removed from the address bar"
+            assert page.evaluate("document.getElementById('view').videoWidth") > 0, "viewfinder not running"
 
+            # Two shots with the in-page camera: no picker, no confirmation.
+            t0 = time.time()
+            page.click("#shutter")
+            expect(page.locator(".thumb")).to_have_count(1, timeout=10_000)
+            page.click("#shutter")
+            expect(page.locator(".thumb")).to_have_count(2, timeout=10_000)
+            print(f"two shots taken in {time.time() - t0:.1f}s")
+            expect(page.locator("#done")).to_have_text("Done (2)", timeout=30_000)
+
+            # Gallery import still works (large photo + EXIF rotation).
             t0 = time.time()
             page.set_input_files("#pick", [str(a), str(b)])
-            expect(page.locator("#status")).to_have_text("2 page(s) on the desktop.", timeout=30_000)
+            expect(page.locator("#done")).to_have_text("Done (4)", timeout=30_000)
             print(f"sent {(a.stat().st_size + b.stat().st_size) / 1e6:.1f} MB in {time.time() - t0:.1f}s")
+
+            # A file the desktop can't read is flagged.
             page.set_input_files("#pick", [str(bad)])
-            expect(page.locator(".page.failed")).to_have_count(1, timeout=30_000)
+            expect(page.locator(".thumb.failed")).to_have_count(1, timeout=30_000)
+
+            # Delete the first shot from the phone.
+            page.locator(".thumb").first.click()
+            page.click("#del")
+            expect(page.locator("#done")).to_have_text("Done (3)", timeout=10_000)
 
             page.click("#done")
             expect(page.locator("#finished")).to_be_visible(timeout=10_000)
@@ -85,9 +104,10 @@ def main() -> None:
         desktop.wait(timeout=15)
         folder = next((tmp / "scans").iterdir())
         files = sorted(f.name for f in folder.iterdir())
-        assert files == ["page-0001.jpg", "page-0002.jpg"], files
-        assert Image.open(folder / "page-0001.jpg").size == (3000, 4000)
-        assert Image.open(folder / "page-0002.jpg").size == (1200, 1600), "EXIF rotation not applied"
+        assert files == ["page-0002.jpg", "page-0003.jpg", "page-0004.jpg"], files
+        print("camera shot size:", Image.open(folder / "page-0002.jpg").size)
+        assert Image.open(folder / "page-0003.jpg").size == (3000, 4000)
+        assert Image.open(folder / "page-0004.jpg").size == (1200, 1600), "EXIF rotation not applied"
         ok = True
     finally:
         if desktop.poll() is None:
